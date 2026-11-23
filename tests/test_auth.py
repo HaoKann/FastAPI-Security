@@ -183,7 +183,6 @@ def test_role_checker_forbidden():
     with pytest.raises(HTTPException) as exc_info:
         guard(hacker_user)
         
-    
     # 4. Verify the correct error was thrown
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == 'У вас нет прав для выполнения этого действия'

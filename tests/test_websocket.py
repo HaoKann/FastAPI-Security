@@ -3,14 +3,7 @@ from auth import create_tokens
 
 # --- Тест 1: Успешное подключение к WebSocket ---
 def test_websocket_connect_success(client: TestClient):
-    # --- ЭТАП 1: Подготовка данных (Arrange) ---
-    """
-    Проверяет, что можно подключиться к WebSocket с валидным токеном.
-    """
-    # 1. Создаем валидный токен для тестового пользователя
-    # Нам не нужно регистрировать его в БД, если мы подделаем токен,
-    # но код проверяет get_user_from_db, поэтому надо зарегистрировать.
-
+   
     # Регистрируем пользователя через API (чтобы он попал в Mock DB)
     user_data = {"username": "ws_chat", "password": "strongpassword123"}
     client.post('/auth/register', json=user_data)
@@ -23,7 +16,7 @@ def test_websocket_connect_success(client: TestClient):
     # --- ЭТАП 2: Рукопожатие (Handshake) ---
 
     # 2. Подключаемся к WebSocket
-    # Обрати внимание: токен передается в Query параметре (?token=...)
+    # токен передается в Query параметре (?token=...)
     with client.websocket_connect(f"/ws/notifications?token={token}") as websocket:
         # Мы ожидаем получить приветственное сообщение (broadcast)
         # "Клиент ws_user подключился к уведомлениям"
@@ -60,8 +53,6 @@ def test_websocket_user_not_found(client: TestClient):
     Проверяет случай, когда токен валидный (подпись ок),
     но пользователя нет в базе данных.
     """
-    # Генерируем токен для несуществующего юзера
-    # (используем твою функцию create_tokens, но юзера в БД не добавляем)
     token_data = create_tokens(data={"sub": "ghost_user"})
     token = token_data["access_token"]
 
@@ -73,3 +64,64 @@ def test_websocket_user_not_found(client: TestClient):
         # Ожидаем разрыв соединения, так как get_user_from_db вернет None
         pass
 
+def auth_user(client: TestClient, username: str):
+    user_data = {'username': username, 'password': 'strong_password'}
+    client.post('/auth/register', json=user_data)
+        
+    login_response = client.post('/auth/login', data=user_data)
+    return login_response.json()['access_token']
+    
+
+
+def test_websocket_chat_message(client: TestClient):
+    # 1. Register and get token
+    token = auth_user(client, username='chatter')
+    
+    # 2. Open the WebSocket connection
+    with client.websocket_connect(f"/ws/chat?token={token}") as websocket:
+        # Step A: First, consume the "joined the chat" welcome message
+        welcome_msg = websocket.receive_text()  
+        assert "Клиент chatter подключился к чату" in welcome_msg
+        
+        # Step B: Send a message to the server (e.g., "Hello world!")
+        websocket.send_text('Hello world!')
+        
+        # Step C: Receive the message back from the server
+        response = websocket.receive_text()
+        
+        # Step D: Assert that the received message matches what the broadcast sent ("chatter: Hello world!")
+        assert 'chatter: Hello world!' in response
+   
+        
+def test_websocket_products_message(client: TestClient):
+    token = auth_user(client, username='chatter') 
+    
+    with client.websocket_connect(f'/ws/products?token={token}') as websocket:
+        welcome_msg = websocket.receive_text()
+        assert 'Клиент chatter присоединился к чату' in welcome_msg
+        
+        websocket.send_text('New product added!')
+        
+        response = websocket.receive_text()
+        
+        assert 'chatter: New product added!'  in response 
+        
+def test_websocket_disconnect_broadcast(client: TestClient):
+    # 1. Get tokens for two different users
+    token_bob = auth_user(client, 'bob')
+    token_alice = auth_user(client, 'alice')
+    
+    # 2. Bob joins the chat
+    with client.websocket_connect(f'/ws/chat?token={token_bob}') as ws_bob:
+        ws_bob.receive_text() 
+        
+        # 3. Alice joins the chat, then immediately leaves
+        with client.websocket_connect(f'ws/chat?token={token_alice}') as ws_alice:
+            ws_alice.receive_text()
+            
+            # Bob receives a broadcast that Alice joined
+            bob_hears_join = ws_bob.receive_text()
+            assert 'alice подключился' in bob_hears_join
+            
+        bob_hears_leave = ws_bob.receive_text()
+        assert 'Клиент alice покинул чат' in bob_hears_leave

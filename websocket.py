@@ -200,7 +200,7 @@ async def websocket_products(websocket: WebSocket, token: str = Query(...) ):
     # Подключает клиента через manager
     await manager.connect(websocket, username)
     # Уведомляет всех подключённых клиентов о новом пользователе.
-    await manager.broadcast(f"Клиент '{username}' присоединился к чату.")
+    await manager.broadcast(f"Клиент {username} присоединился к чату")
     # Начинает блок для обработки сообщений, где может произойти разрыв соединения.
     try:
         # Ожидаем сообщения
