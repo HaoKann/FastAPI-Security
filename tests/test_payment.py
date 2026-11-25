@@ -2,7 +2,12 @@ from fastapi.testclient import TestClient
 from unittest.mock import patch
 from main import app
 import io
+from models import User
 from services.pdf_service import generate_receipt_pdf
+from sqlalchemy.ext.asyncio import AsyncSession
+from routers.payments import find_user_cart_items
+from fastapi import HTTPException
+import pytest
 
 client = TestClient(app)
 
@@ -82,3 +87,12 @@ def test_generate_receipt_pdf_different_currencies_and_amount():
     
     assert isinstance(pdf_buffer, io.BytesIO)
     assert pdf_bytes.startswith(b"%PDF")
+    
+    
+async def test_find_user_cart_items(db_session: AsyncSession, sample_user: User):
+    with pytest.raises(HTTPException) as exc_info:
+        await find_user_cart_items(db=db_session, username=sample_user.username)
+        
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == 'Ваша корзина пуста'
+    

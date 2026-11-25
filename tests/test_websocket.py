@@ -1,5 +1,17 @@
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
+from starlette import status
 from auth import create_tokens
+import pytest
+from websocket import manager
+
+def auth_user(client: TestClient, username: str):
+    user_data = {'username': username, 'password': 'strong_password'}
+    client.post('/auth/register', json=user_data)
+        
+    login_response = client.post('/auth/login', data=user_data)
+    return login_response.json()['access_token']
+    
 
 # --- Тест 1: Успешное подключение к WebSocket ---
 def test_websocket_connect_success(client: TestClient):
@@ -54,25 +66,29 @@ def test_websocket_user_not_found(client: TestClient):
     но пользователя нет в базе данных.
     """
     token_data = create_tokens(data={"sub": "ghost_user"})
-    token = token_data["access_token"]
+    access_token = token_data["access_token"]
 
     try:
-        with client.websocket_connect(f"/ws/notifications?token={token}") as websocket:
+        with client.websocket_connect(f"/ws/notifications?token={access_token}") as websocket:
             websocket.receive_text()
             assert False, "Соединение должно было закрыться"
     except Exception:
         # Ожидаем разрыв соединения, так как get_user_from_db вернет None
         pass
 
-def auth_user(client: TestClient, username: str):
-    user_data = {'username': username, 'password': 'strong_password'}
-    client.post('/auth/register', json=user_data)
-        
-    login_response = client.post('/auth/login', data=user_data)
-    return login_response.json()['access_token']
+
+def test_websocket_user_wrong_token(client: TestClient):
+    token_data = create_tokens(data={'sub': 'user_with_wrong_tokeb'})
+    refresh_token = token_data['refresh_token']
     
-
-
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(f'/ws/notifications?token={refresh_token}'):
+            pass # Never reached if the server rejects the connection
+    
+    assert exc_info.value.code == status.WS_1008_POLICY_VIOLATION
+    assert exc_info.value.reason == 'Invalid token type'
+   
+    
 def test_websocket_chat_message(client: TestClient):
     # 1. Register and get token
     token = auth_user(client, username='chatter')
@@ -125,3 +141,17 @@ def test_websocket_disconnect_broadcast(client: TestClient):
             
         bob_hears_leave = ws_bob.receive_text()
         assert 'Клиент alice покинул чат' in bob_hears_leave
+        
+
+async def test_send_personal_notification(client: TestClient):
+    token = auth_user(client, 'username')
+    
+    with client.websocket_connect(f'ws/notifications?token={token}') as webscoket:
+        welcome_msg = webscoket.receive_text()
+        assert 'Клиент username подключился к уведомлениям' in welcome_msg
+        
+        await manager.send_personal_message('Личное сообщение для: username', 'username')
+        recieved_message = webscoket.receive_text()
+        
+    assert 'Личное сообщение для: username' in recieved_message
+    

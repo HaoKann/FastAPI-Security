@@ -61,7 +61,31 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
-# --- Эндпоинты WebSocket ---
+async def authenticate_websocket(websocket: WebSocket, token: str) -> Optional[str]:
+    try:
+        # Step 1: Decode and validate token type
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]) 
+        if payload.get('type') != 'access':
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Invalid token type')
+            return None
+        
+        # Step 2: Check user in DB
+        username = payload.get('sub')
+        if not username:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='User not found')
+            return None
+        
+        async with async_session_maker() as db:
+            user = await get_user_from_db(db, username)
+            if not user:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="User not found")
+                return None
+            
+        return username
+    
+    except JWTError:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Invalid or expired token')
+        return
 
 
 # Эндпоинт для получения уведомлений от сервера (например, о завершении фоновых задач). Клиент подключается и слушает.
@@ -71,35 +95,11 @@ async def websocket_notification(
     token: str = Query(...)
 ):
     try:
-        username: Optional[str] = None
-
-        try:
-            # Шаг 1: Проверяем токен
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]) 
-            if payload.get('type') != 'access':
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Invalid token type')
-                return
-            
-            # Шаг 2: Проверяем пользователя
-            username = payload.get('sub')
-            # Мы закрываем соединение, если имя пользователя не найдено ИЛИ
-            # если функция get_user_from_db вернула None (т.е. not await...).
-            if not username:
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='User not found')
-                return
-            
-            # --- ИЗМЕНЕНО: Открываем БД только для проверки юзера ---
-            async with async_session_maker() as db:
-                user = await get_user_from_db(db, username)
-                if not user:
-                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="User not found")
-                    return
-            
-        except JWTError:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Invalid or expired token')
+        username = await authenticate_websocket(websocket, token)
+        if not username:
             return
         
-        # Шаг 3: Если все проверки пройдены, подключаем клиента
+        # Step 3: Connect and listen
         await manager.connect(websocket, username)
         await manager.broadcast(f'Клиент {username} подключился к уведомлениям')
         try:
@@ -127,27 +127,8 @@ async def websocket_chat(
     websocket: WebSocket,
     token: str = Query(...)
 ):
-    username: Optional[str] = None
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get('type') != 'access':
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-        
-        username = payload.get('sub')
-        if not username:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-        
-        # --- ИЗМЕНЕНО: Открываем БД только для проверки юзера ---
-        async with async_session_maker() as db:
-            user = await get_user_from_db(db, username)
-            if not user:
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                return
-        
-    except JWTError:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+    username = await authenticate_websocket(websocket, token)
+    if not username:
         return
     
     await manager.connect(websocket, username)
@@ -166,34 +147,8 @@ async def websocket_chat(
 @router.websocket("/ws/products")
 async def websocket_products(websocket: WebSocket, token: str = Query(...) ):
     # Объявляет переменную username, которая может быть None (опциональный тип), для хранения имени пользователя
-    username: Optional[str] = None
-    try:
-        # Шаг 1: Декодируем токен
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        
-        # Шаг 2: Проверяем тип токена (должен быть access)
-        if payload.get("type") != "access":
-            # Закрывает соединение с кодом ошибки 1008 (нарушение политики) и сообщением.
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token type")
-            # Прерывает выполнение функции при ошибке
-            return
-
-        username = payload.get("sub")
-        # Шаг 3: Проверяет, что username существует и пользователь найден в базе. Если нет, закрывает соединение.
-        if not username:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="User not found")
-            return
-        
-        async with async_session_maker() as db:
-            user = await get_user_from_db(db, username)
-            if not user:
-                await websocket.close(status.WS_1008_POLICY_VIOLATION, reason="User not found")
-                return
-        
-    # Ловит ошибки декодирования токена (например, истёкший или неверный токен).
-    except JWTError:
-        # Если токен невалидный или просрочен
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token")
+    username = await authenticate_websocket(websocket, token)
+    if not username:
         return
 
     # Если все проверки пройдены, подключаем пользователя
