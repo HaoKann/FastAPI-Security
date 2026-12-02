@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from httpx import AsyncClient, ASGITransport
 from starlette import status
 from create_db import get_db_session
-from models import Base, User, Product # Импортируем Base, чтобы Алхимия знала, какие таблицы создавать
+from models import Base, User, Product, Cart, CartItem # Импортируем Base, чтобы Алхимия знала, какие таблицы создавать
 from websocket import manager
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
@@ -261,3 +261,16 @@ async def sample_product(db_session: AsyncSession, sample_user: User):
     await db_session.commit()
     await db_session.refresh(product)
     return product
+
+
+@pytest.fixture(scope='function')
+async def cart_with_item(db_session, sample_product, sample_user):
+    cart = Cart(user_id=sample_user.id)
+    db_session.add(cart)
+    await db_session.flush()
+        
+    cart_item = CartItem(cart_id = cart.id, product_id=sample_product.id, amount=1)
+    db_session.add(cart_item)    
+    await db_session.commit()
+    
+    return cart_item
