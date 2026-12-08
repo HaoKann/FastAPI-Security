@@ -1,5 +1,8 @@
 from fastapi.testclient import TestClient
-from unittest.mock import patch, AsyncMock
+from fastapi import Request
+from unittest.mock import MagicMock, patch, AsyncMock
+from httpx import AsyncClient
+from stripe import SignatureVerificationError
 from main import app
 import io
 from models import User, Product, CartItem, Cart
@@ -135,3 +138,87 @@ async def test_buy_products_own_item_fails(db_session: AsyncSession, sample_user
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == f'Нельзя купить свой собственный товар: {sample_product.name}'
 
+
+async def test_payment_success(ac: AsyncClient):
+    response = await ac.get('/payment/success')
+    
+    assert response.status_code == 200
+    
+
+async def test_payment_cancelled(ac: AsyncClient):
+    response = await ac.get('/payment/cancel')
+    
+    assert response.status_code == 200
+
+async def test_stripe_webhook_invalid_payload(ac: AsyncClient):
+    with patch(
+        'routers.payments.stripe.Webhook.construct_event',
+        side_effect=ValueError('Invalid payload'),
+    ): 
+        response = await ac.post(
+            '/payment/webhook',
+            content=b'invalid_payload',
+            headers={'stripe-signature': 'fake-sig'},
+        )
+        
+    assert response.status_code == 400
+    assert response.json() == {'detail': 'Invalid payload'}
+    
+    
+async def test_stripe_webhook_invalid_signature(ac: AsyncClient):
+    with patch(
+        'routers.payments.stripe.Webhook.construct_event',
+        side_effect=SignatureVerificationError('Invalid signature', 'fake-sig'),
+    ): 
+        response = await ac.post(
+            '/payment/webhook',
+            content=b'invalid_signature',
+            headers={'stripe-signature': 'fake-sig'},
+        )
+        
+    assert response.status_code == 400
+    assert response.json() == {'detail': 'Invalid signature'}
+    
+    
+async def test_webhook_no_username(ac: AsyncClient):
+    fake_event = {
+        'type': 'checkout.session.completed',
+        'data': {
+            'object': {} # No metadata attribute -> buyer_username becomes None
+        },
+    }
+    with patch(
+        'routers.payments.stripe.Webhook.construct_event',
+        return_value=fake_event,
+    ):
+        response = await ac.post(
+            '/payment/webhook',
+            content=b"{}"
+        )
+        
+        assert response.status_code == 200
+        assert response.json() == {"status": "ignored", "reason": "No username in metadata"}
+    
+    
+async def test_webhook_checkout_completed_success(ac: AsyncClient, sample_product: Product, sample_user: User, cart_with_item: CartItem):
+    fake_session = MagicMock()
+    fake_session.metadata.to_dict.return_value = {'username': sample_user.username}
+    fake_session.customer_details.email = 'buyer@example.com'
+    
+    fake_event = {
+            'type': 'checkout.session.completed',
+            'data': {
+                'object': fake_session
+            },
+        }
+    with(
+        patch('routers.payments.stripe.Webhook.construct_event', return_value=fake_event),
+        patch('routers.payments.manager.send_personal_message', new_callable=AsyncMock) as mock_ws,
+        patch('routers.payments.send_email_to_user_task.delay') as mock_email,
+    ):
+        response = await ac.post('/payment/webhook', content=b"{}")
+        
+        assert response.status_code == 200
+        assert response.json() == {'status': 'success'}
+        mock_ws.assert_awaited_once()
+        mock_email.assert_called_once()
