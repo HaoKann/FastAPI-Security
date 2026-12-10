@@ -32,9 +32,6 @@ load_dotenv()
 
 # Импортируем наш главный объект Celery
 
-
-
-
 # Получаем логгер. __name__ автоматически подставит "bg_tasks"
 logger = logging.getLogger(__name__)
 
@@ -61,16 +58,35 @@ class SumRequest(BaseModel):
 # ВАЖНО: Мы больше не используем декоратор @retry от tenacity,
 # так как у Celery есть свои, более мощные механизмы для повторных попыток.
 
+
+"""Saves calculation results to PostgreSQL."""
+async def save_calculation(username: str, task_name: str, result: int) -> None:
+    db_password = os.getenv('DB_PASSWORD', '')
+    database_url = (
+        f"postgres://{os.getenv('DB_USER')}:{db_password}"
+        f"@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}"
+    )
+    masked_url = database_url.replace(db_password, '********') if db_password else database_url
+    logger.info(f"[CELERY DEBUG] Пытаюсь подключиться по адресу: {masked_url}")
+
+    conn = await asyncpg.connect(dsn=database_url)
+    try:
+        await conn.execute(
+            'INSERT INTO calculations (username, task, result) VALUES ($1, $2, $3)',
+            username, task_name, str(result)
+        )
+    finally:
+        await conn.close()
+    
+
 @celery_app.task(bind=True, name='compute_factorial_task')
 def compute_factorial_task(self, username: str, n: int):
-    """
-    Celery-задача для вычисления факториала с механизмом повторных попыток.
-    Эта функция ВЫЗЫВАЕТСЯ синхронно, но ВНУТРИ запускает асинхронный код.
-    """
+    """Computes factorial asynchronously and publishes a Redis notification."""
+
     logger.info(f'[CELERY] Попытка {self.request.retries + 1}. Начато вычисление факториала {n} для {username}')
 
     # Вся асинхронная логика теперь находится внутри этой вложенной функции
-    async def _run_async_logic():
+    async def _run_async_logic() -> int:
     # Симуляция долгой работы
         try:
             await asyncio.sleep(5)
@@ -78,27 +94,10 @@ def compute_factorial_task(self, username: str, n: int):
             for i in range(1, n + 1):
                 result *= i
 
-            # ИСПРАВЛЕНО: Формируем правильную DSN-строку в формате URL
-            # Подключаемся к БД, используя DSN из .env
-            DATABASE_URL = (f"postgres://{os.getenv('DB_USER')}:{os.getenv('DB_PASSWORD')}"
-                            f"@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}")
-
-            # Отладочный вывод: печатаем адрес, по которому пытаемися подключиться
-            logger.info(f"[CELERY DEBUG] Пытаюсь подключиться по адресу {DATABASE_URL.replace(os.getenv('DB_PASSWORD'), '********' )}")
-
-    # Напрямую работаем с БД, без вложенных функций
-            conn = await asyncpg.connect(dsn=DATABASE_URL)
-            try:
-                await conn.execute(
-                        'INSERT INTO calculations (username, task, result) VALUES ($1, $2, $3)',
-                        username, f"factorial of {n}", str(result)
-                    )
-            finally:
-                await conn.close()
-
+            await save_calculation(username, f'factorial of {n}', result)
             logger.info(f'[CELERY] Успешно вычислен факториал {n} = {result}')
 
-            # --- НОВЫЙ БЛОК: ОТПРАВЛЯЕМ СИГНАЛ В REDIS ---
+            # Redis notification failure should not fail the main task
             try:
                 redis_client = await aioredis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0'))
                 message = {
@@ -127,10 +126,7 @@ def compute_factorial_task(self, username: str, n: int):
 # Celery задача compute_sum_range, которая вычисляет сумму чисел в заданном диапазоне асинхронно.
 @celery_app.task(bind=True, name='compute_sum_range_task')
 def compute_sum_range_task(self, start: int, end: int, username: str):
-    """
-    Celery-задача для вычисления суммы в диапазоне.
-    Выполняется отдельным процессом-воркером.
-    """
+    """Computes the inclusive sum of a range and saves it to PostgreSQL."""
     logger.info(f"[CELERY] Попытка {self.request.retries + 1}. Начало вычисления суммы от {start} до {end} для {username}")
 
     async def _run_async_logic():
@@ -138,22 +134,10 @@ def compute_sum_range_task(self, start: int, end: int, username: str):
             await asyncio.sleep(3)
             result = sum(range(start, end + 1))
 
-            DATABASE_URL = (f"postgres://{os.getenv('DB_USER')}:{os.getenv('DB_PASSWORD')}"
-                            f"@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}")
-
-            logger.info(f"[CELERY DEBUG] Пытаюсь подключиться по адресу: {DATABASE_URL.replace(os.getenv('DB_PASSWORD'), '********')}")
-
-            conn = await asyncpg.connect(dsn=DATABASE_URL)
-            try:
-                await conn.execute(
-                        'INSERT INTO calculations (username, task, result) VALUES ($1, $2, $3)',
-                        username, f"sum from {start} to {end}", result
-                    )
-            finally:
-                await conn.close()
-                    
+            await save_calculation(username, f'sum from {start} to {end}', result) 
             logger.info(f"[CELERY] Успешно вычислена сумма от {start} до {end} = {result}")
             return result
+        
         except Exception as e:
             logger.warning(f'[CELERY] Ошибка при выполнении задачи: {e}. Попытка повтора...')
             delay = 5 * (2 ** self.request.retries )
