@@ -145,6 +145,7 @@ def compute_sum_range_task(self, start: int, end: int, username: str):
     
     return asyncio.run(_run_async_logic())
 
+
 @celery_app.task(name='send_email_to_user')
 def send_email_to_user_task(user_email: str, product_id: int, amount: float = 0.0, currency: str = 'usd'):
     try:
@@ -227,7 +228,6 @@ def send_email_to_user_task(user_email: str, product_id: int, amount: float = 0.
 
 
 # --- 4. Эндпоинты, которые ставят задачи в очередь ---
-
 @router.post('/factorial', status_code=status.HTTP_202_ACCEPTED)
 async def start_factorial_computation(
     request: FactorialRequest,
@@ -239,11 +239,7 @@ async def start_factorial_computation(
     if request.n <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
     
-    username = current_user.username
-
-    # Отправляем задачу в очередь Redis.
-    # Celery-воркер подхватит ее и выполнит.
-    compute_factorial_task.delay(username=username, n=request.n)
+    compute_factorial_task.delay(username=current_user.username, n=request.n)
 
     return {'message': f'Задача по вычислению факториала {request.n} принята в обработку'}
 
@@ -251,11 +247,14 @@ async def start_factorial_computation(
 
 
 @router.post('/sum', status_code=status.HTTP_202_ACCEPTED)
-async def start_sum_computation(request: SumRequest, current_user: User = Depends(get_current_user) ):
+async def start_sum_computation(
+    request: SumRequest, 
+    current_user: User = Depends(get_current_user) 
+):
     """Запускает вычисление суммы в диапазоне в фоновом режиме."""
     if request.start > request.end:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Начало диапозона не может быть больше конца')
     
-    username = current_user.username
-    compute_sum_range_task.delay(start = request.start, end = request.end, username = username)
+    compute_sum_range_task.delay(start = request.start, end = request.end, username = current_user.username)
+    
     return {'message': f'Вычисление суммы от {request.start} до {request.end} начато в фоне'}

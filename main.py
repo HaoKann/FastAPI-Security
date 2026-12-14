@@ -43,6 +43,8 @@ from fastapi_limiter import FastAPILimiter
 import sentry_sdk
 from prometheus_fastapi_instrumentator import Instrumentator
 
+from bg_tasks import router as tasks_router
+
 
 import json
 import asyncio
@@ -219,13 +221,9 @@ app.include_router(graphql_app, prefix='/graphql')
 
 # 1. Сначала импортируем роутеры (всегда)
 
-# Подключаем только необходимые роутеры для тестов
-# bg_tasks пока можно оставить под условием, если не нужно их тестировать
-if os.getenv('TESTING') != 'True':
-    from bg_tasks import router as tasks_router
-    app.include_router(tasks_router)
 
 # 2. Подключаем основные роутеры (ВСЕГДА)
+app.include_router(tasks_router)
 app.include_router(auth_router)
 app.include_router(products_router)
 app.include_router(websocket_router)
