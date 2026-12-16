@@ -11,7 +11,7 @@ async def upload_file(file: UploadFile = File(...)):
     # 1. Проверка: только картинки
     if not file.content_type or not file.content_type.startswith("image/"):
         # Выбрасываем ошибку 400 (Bad Request)
-        return HTTPException(status_code=400, detail='File must be an image')
+        raise HTTPException(status_code=400, detail='File must be an image')
     
     # 2. Загрузка
     url = await s3_client.upload_file(file)
