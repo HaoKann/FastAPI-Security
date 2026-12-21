@@ -8,7 +8,7 @@ def test_upload_file_error(client):
         mock_upload.assert_not_awaited()
         
 def test_upload_file_success(client):
-    with patch('routers.media.s3_client.upload_file', new_callable=AsyncMock, return_value='https://avatar.png') as mock_upload:
+    with patch('routers.media.s3_client.upload_file', new_callable=AsyncMock, return_value='https://avatar.png'):
         response = client.post('/media/upload', files={'file': ( 'image.png', 'image', 'image/png')})
         
         assert response.status_code == 200

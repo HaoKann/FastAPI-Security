@@ -19,7 +19,9 @@ class ProductRepository:
             "description": product.description,
             "price": product.price,
             "owner_username": product.owner.username if product.owner else product.owner_username,
-            "avatar_url": product.owner.avatar_url if product.owner else None
+            "creator_username": product.creator_username,
+            "avatar_url": product.owner.avatar_url if product.owner else None,
+            "image_url": product.image_url,
         }
 
     async def get_all_products(self, limit: int, offset: int):

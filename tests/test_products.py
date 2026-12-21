@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 from fastapi import status
+from unittest.mock import AsyncMock, patch
 
 # --- Тест 1: Проверка получения пустого списка ---
 def test_get_products_empty(client: TestClient, auth_headers: dict):
@@ -210,3 +211,38 @@ def test_update_products_by_regular_user_forbidden(client: TestClient, auth_head
     update_resp = client.put(f'/products/{fake_product_id}', headers=auth_headers)
     
     assert update_resp.status_code == status.HTTP_403_FORBIDDEN
+    
+def test_invalid_product_name(client: TestClient, seller_auth_headers):
+    create_product = client.post('/products/', json={'name': '123456', 'price': 100}, headers=seller_auth_headers)
+    assert create_product.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    
+def test_return_all_products_successfully(client: TestClient, auth_headers, seller_auth_headers, admin_auth_headers):
+    seller_prod = client.post('/products/', json={'name': 'prod1', 'price': 100}, headers=seller_auth_headers)
+    admin_prod = client.post('/products/', json={'name': 'prod2', 'price': 200}, headers=admin_auth_headers)
+    get_all_products = client.get('/products/all', headers=auth_headers)
+    
+    assert seller_prod.status_code == status.HTTP_200_OK
+    assert admin_prod.status_code == status.HTTP_200_OK
+    assert get_all_products.json()[0]['name'] == 'prod1'
+    assert get_all_products.json()[0]['price'] == 100
+    assert get_all_products.status_code == status.HTTP_200_OK
+    
+    
+def test_get_product_success(client: TestClient, auth_headers):
+    with (
+        patch('routers.products.s3_client.get_presigned_url', new_callable=AsyncMock, return_value='http://image.png'),
+        patch('routers.products.s3_client.upload_file', new_callable=AsyncMock, return_value='http://image.png'),
+    ):
+        product = client.post(
+            '/products/', 
+            json={'name': 'prod_with_image', 'price': 1000, 'full_image_url': 'http://image.png'},
+            headers=auth_headers    
+        )
+        product_id = product.json()['id']
+        add_photo = client.post(f'/products/{product_id}/image', headers=auth_headers, files={'image': ( 'image.png', 'image', 'image/png')})
+        get_prod_with_img = client.get(f'/products/{product_id}', headers=auth_headers)
+        
+        assert product.status_code == status.HTTP_200_OK
+        assert add_photo.status_code == status.HTTP_200_OK
+        assert get_prod_with_img.json()['full_image_url'] == 'http://image.png'
+        
